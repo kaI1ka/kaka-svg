@@ -1,0 +1,43 @@
+import { buildSvg } from './builder.ets'
+
+type BuilderSvgParams = {
+  svgHtml: string
+}
+
+export class NativeSvgView {
+  $element: UniNativeViewElement
+  private params: BuilderSvgParams = {
+    svgHtml: ''
+  }
+  private harmonyBuilderNode: ComponentContent | null = null
+
+  constructor(element: UniNativeViewElement) {
+    this.$element = element
+    this.bindView()
+  }
+
+  private bindView() {
+    this.$element.bindHarmonyWrappedBuilder(
+      wrapBuilder<[BuilderSvgParams]>(buildSvg),
+      this.params
+    )
+    if (typeof this.$element['getHarmonyComponentContent'] === 'function') {
+      this.harmonyBuilderNode = (
+        this.$element as ESObject
+      ).getHarmonyComponentContent() as ComponentContent
+    } else {
+      this.harmonyBuilderNode = this.$element.getHarmonyBuilderNode()
+    }
+    this.$element.bindHarmonyController(this)
+  }
+
+  updateSvg(colorfulSvgHtml: string) {
+    this.params.svgHtml = colorfulSvgHtml
+    this.harmonyBuilderNode?.update(this.params)
+  }
+
+  destroy() {
+    this.harmonyBuilderNode?.dispose()
+    this.harmonyBuilderNode = null
+  }
+}

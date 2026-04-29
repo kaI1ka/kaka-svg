@@ -1,0 +1,27 @@
+import SVGImageView from 'com.caverock.androidsvg.SVGImageView'
+import SVG from 'com.caverock.androidsvg.SVG'
+
+export class NativeSvgView {
+  $element: UniNativeViewElement
+  svgImageView: SVGImageView | null = null
+
+  constructor(element: UniNativeViewElement) {
+    this.$element = element
+    this.bindView()
+  }
+
+  bindView() {
+    this.svgImageView = new SVGImageView(this.$element.getAndroidActivity()!)
+    this.$element.bindAndroidView(this.svgImageView!)
+  }
+
+  updateSvg(colorfulSvgHtml: string) {
+    try {
+      this.svgImageView?.setSVG(SVG.getFromString(colorfulSvgHtml))
+    } catch (e) {
+      console.error('[kaka-svg] update svg failed', e)
+    }
+  }
+
+  destroy() {}
+}
