@@ -21,17 +21,17 @@
 示例：
 
 ```html
-<ka-svg src="/static/logo.svg" color="#3B87F6" root-class="logo" />
+<ka-svg src="/static/logo.svg" color="#3B87F6" class="logo" />
 
 <ka-svg
   src="https://cdn.example.com/icon.svg"
   :colors="['#bbffaa', '#1989fa', '#07c160']"
 />
 
-<ka-svg :src="svgString" root-class="logo" />
+<ka-svg :src="svgString" class="logo" />
 ```
 
-大小需要自己控制，一般通过 **`root-class`** 设置宽高，例如：
+大小需要自己控制，一般通过 **`class`** 设置宽高，例如：
 
 ```css
 .logo {
@@ -56,12 +56,11 @@
 
 **Props**
 
-| 属性         | 说明                                         |
-| ------------ | -------------------------------------------- |
-| `src`        | 必填。文件路径、网络地址，或 SVG 字符串      |
-| `color`      | 可选。单色替换                               |
-| `colors`     | 可选。多色数组，顺序与可替换颜色出现顺序一致 |
-| `root-class` | 可选。根节点上的 class                       |
+| 属性     | 说明                                         |
+| -------- | -------------------------------------------- |
+| `src`    | 必填。文件路径、网络地址，或 SVG 字符串      |
+| `color`  | 可选。单色替换                               |
+| `colors` | 可选。多色数组，顺序与可替换颜色出现顺序一致 |
 
 **事件**
 

@@ -23,15 +23,7 @@ type KaSvgProps = {
    * 多颜色
    */
   colors?: string[]
-  /**
-   * 根节点样式
-   */
-  rootClass?: string
 }
-
-defineOptions({
-  externalClasses: ['root-class']
-})
 
 const emit = defineEmits<{
   click: [e: UniPointerEvent]
@@ -41,13 +33,7 @@ function handleClick(e: UniPointerEvent) {
   emit('click', e)
 }
 
-const props = withDefaults(defineProps<KaSvgProps>(), {
-  rootClass: ''
-})
-
-const rootClass = computed<string>(() => {
-  return props.rootClass as string
-})
+const props = withDefaults(defineProps<KaSvgProps>(), {})
 
 const svgHtml = ref('')
 
@@ -112,20 +98,15 @@ function onUnmounted() {
 
 <template>
   <!-- #ifdef WEB -->
-  <view
-    v-html="colorfulSvgHtml"
-    class="svg-view"
-    :class="rootClass"
-    @click="handleClick"
-  />
+  <view v-html="colorfulSvgHtml" class="svg-view" @click="handleClick" />
   <!-- #endif -->
 
   <!-- #ifdef MP-WEIXIN -->
-  <image :src="base64Svg" :class="rootClass" @click="handleClick" />
+  <image :src="base64Svg" @click="handleClick" />
   <!-- #endif -->
 
   <!-- #ifdef APP -->
-  <view :class="rootClass" @click="handleClick">
+  <view @click="handleClick">
     <native-view
       @init="onViewInit"
       :style="{ width: '100%', height: '100%' }"
