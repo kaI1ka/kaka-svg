@@ -1,0 +1,33 @@
+# AI Skill 与本地开发辅助目录
+.agents/
+.agent/
+.cursor/
+.claude/
+.github/
+.vscode/
+.idea/
+.hbuilderx/
+
+# 版本控制与操作系统临时文件
+.git/
+.svn/
+.gitignore
+.npmignore
+.DS_Store
+Thumbs.db
+
+# 编译产物与本地依赖
+unpackage/
+node_modules/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+bun.lockb
+
+# 宿主项目级配置文件
+manifest.json
+pages.json
+App.vue
+App.uvue
+main.js
+main.uts

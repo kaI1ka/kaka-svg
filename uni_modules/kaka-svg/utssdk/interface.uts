@@ -1,0 +1,33 @@
+import type {
+  KaSvgMode,
+  KaSvgColorMode,
+  KaSvgFlip,
+  KaSvgColorizeOptions,
+  KaSvgProcessResult
+} from './svg-core.uts'
+
+export type {
+  KaSvgMode,
+  KaSvgColorMode,
+  KaSvgFlip,
+  KaSvgColorizeOptions,
+  KaSvgProcessResult
+}
+
+export type KaSvgLoadDetail = {
+  colors: string[]
+  uniqueColors: string[]
+  svg: string
+}
+
+export type KaSvgErrorDetail = {
+  message: string
+  src: string
+}
+
+// #ifdef UNI-APP-X
+export interface INativeSvgView {
+  updateSvg(colorfulSvgHtml: string, mode: string): void
+  destroy(): void
+}
+// #endif

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="ka_grad_1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F43F5E" />
+      <stop offset="100%" stop-color="#FB923C" />
+    </linearGradient>
+  </defs>
+  <path d="M32 6 L54 16 V32 C54 46 44 55 32 59 C20 55 10 46 10 32 V16 Z" fill="url(#ka_grad_1)" />
+  <polygon points="32,19 35.5,26.5 43.8,27.6 37.8,33.4 39.2,41.6 32,37.7 24.8,41.6 26.2,33.4 20.2,27.6 28.5,26.5" fill="#FEF08A" />
+</svg>

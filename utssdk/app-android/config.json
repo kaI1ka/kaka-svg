@@ -1,4 +1,0 @@
-{
-  "dependencies": ["com.caverock:androidsvg:1.4"],
-  "minSdkVersion": "21"
-}

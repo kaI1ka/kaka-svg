@@ -1,0 +1,12 @@
+{
+  "deploymentTarget": "12.0",
+  "frameworks": [
+    "UIKit.framework"
+  ],
+  "dependencies-pods": [
+    {
+      "name": "SVGKit",
+      "version": "3.0.0"
+    }
+  ]
+}

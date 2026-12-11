@@ -1,0 +1,101 @@
+// #ifdef UNI-APP-X
+import SVGImageView from 'com.caverock.androidsvg.SVGImageView'
+import SVG from 'com.caverock.androidsvg.SVG'
+import ImageView from 'android.widget.ImageView'
+import type { INativeSvgView } from '../interface.uts'
+// #endif
+
+export type {
+  KaSvgMode,
+  KaSvgColorMode,
+  KaSvgFlip,
+  KaSvgColorizeOptions,
+  KaSvgProcessResult,
+  KaSvgLoadDetail,
+  KaSvgErrorDetail
+} from '../interface.uts'
+
+export {
+  formatUnit,
+  normalizeColorKey,
+  utf8ToBase64,
+  base64ToUtf8,
+  svgToDataUri,
+  decodeSvgDataUri,
+  normalizeSvg,
+  extractSvgColors,
+  extractUniqueSvgColors,
+  processSvg,
+  colorizeSvg,
+  loadSvgSource,
+  clearSvgCache
+} from '../svg-core.uts'
+
+// #ifdef UNI-APP-X
+export class NativeSvgView implements INativeSvgView {
+  $element: UniNativeViewElement
+  svgImageView: SVGImageView | null = null
+  private destroyed: boolean = false
+
+  constructor(element: UniNativeViewElement) {
+    this.$element = element
+    this.bindView()
+  }
+
+  private resolveScaleType(mode: string): ImageView.ScaleType {
+    if (mode == 'aspectFill') {
+      return ImageView.ScaleType.CENTER_CROP
+    }
+    if (mode == 'scaleToFill') {
+      return ImageView.ScaleType.FIT_XY
+    }
+    return ImageView.ScaleType.FIT_CENTER
+  }
+
+  private bindView(): void {
+    const activity = this.$element.getAndroidActivity()
+    if (activity == null) {
+      return
+    }
+    const imageView = new SVGImageView(activity)
+    imageView.setScaleType(ImageView.ScaleType.FIT_CENTER)
+    this.svgImageView = imageView
+    this.$element.bindAndroidView(imageView)
+  }
+
+  updateSvg(colorfulSvgHtml: string, mode: string = 'aspectFit'): void {
+    if (this.destroyed) {
+      return
+    }
+    const targetScaleType = this.resolveScaleType(mode)
+    UTSAndroid.getDispatcher('main').async((_) => {
+      if (this.destroyed || this.svgImageView == null) {
+        return
+      }
+      const view = this.svgImageView!
+      view.setScaleType(targetScaleType)
+      if (colorfulSvgHtml.length == 0) {
+        view.setImageDrawable(null)
+        return
+      }
+      try {
+        const parsed = SVG.getFromString(colorfulSvgHtml)
+        view.setSVG(parsed)
+      } catch (e) {
+        console.error('[kaka-svg] Android SVG parse/render failed:', e)
+      }
+    }, null)
+  }
+
+  destroy(): void {
+    this.destroyed = true
+    const view = this.svgImageView
+    this.svgImageView = null
+    if (view != null) {
+      UTSAndroid.getDispatcher('main').async((_) => {
+        view.setImageDrawable(null)
+      }, null)
+    }
+  }
+}
+// #endif

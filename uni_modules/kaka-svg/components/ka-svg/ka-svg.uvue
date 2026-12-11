@@ -1,0 +1,656 @@
+<template>
+  <view
+    :class="rootClassStr"
+    :style="rootStyleObj"
+    @click="handleClick"
+  >
+    <view
+      :class="spinWrapperClassStr"
+      :style="spinWrapperStyleObj"
+    >
+      <view
+        class="ka-svg__inner"
+        :style="transformStyleObj"
+      >
+        <!-- #ifdef APP -->
+        <native-view
+          class="ka-svg__media"
+          @init="onNativeViewInit"
+        />
+        <!-- #endif -->
+
+        <!-- #ifndef APP -->
+        <image
+          v-if="dataUri.length > 0 && !hasError"
+          class="ka-svg__media"
+          :src="dataUri"
+          :mode="normalizedMode"
+        />
+        <!-- #endif -->
+      </view>
+    </view>
+
+    <view v-if="isLoading" class="ka-svg__state">
+      <slot name="loading" />
+    </view>
+
+    <view v-else-if="hasError" class="ka-svg__state">
+      <slot name="error" />
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import {
+  formatUnit,
+  processSvg,
+  svgToDataUri,
+  loadSvgSource
+} from '../../utssdk/svg-core.uts'
+import type {
+  KaSvgLoadDetail,
+  KaSvgErrorDetail
+} from '../../utssdk/interface.uts'
+// #ifdef APP
+import { NativeSvgView } from '@/uni_modules/kaka-svg'
+// #endif
+
+defineOptions({
+  name: 'KaSvg',
+  styleIsolation: 'app-and-page'
+})
+
+type KaSvgProps = {
+  /**
+   * SVG 资源：支持本地路径（/static/xx.svg）、网络地址（https://...）、SVG XML 字符串或 Data URI
+   */
+  src?: string
+  /**
+   * 单色整体着色（不传 colors / colorMap 未命中时生效；无颜色属性的纯路径 SVG 也会自动填充）
+   */
+  color?: string
+  /**
+   * 多色替换数组（某项传空字符串 '' 表示跳过并保留该槽位原始颜色）
+   */
+  colors?: string[]
+  /**
+   * 多色匹配模式：'unique'（默认）按去重后的原色调色板批量替换同色节点 | 'index' 按出现顺序逐个替换
+   */
+  colorMode?: string
+  /**
+   * 精确颜色映射表，如 { '#333333': '#3B87F6', 'currentColor': '#07c160' }
+   */
+  colorMap?: UTSJSONObject | null
+  /**
+   * 快捷同时设置宽高（数字默认 px，支持 '48rpx' 等带单位字符串）
+   */
+  size?: string | number
+  /**
+   * 容器宽度（优先级高于 size）
+   */
+  width?: string | number
+  /**
+   * 容器高度（优先级高于 size）
+   */
+  height?: string | number
+  /**
+   * 缩放裁剪模式：'aspectFit' | 'aspectFill' | 'scaleToFill'
+   */
+  mode?: string
+  /**
+   * 统一覆盖 SVG 内的线条粗细 stroke-width
+   */
+  strokeWidth?: string | number
+  /**
+   * 旋转角度（单位：deg）
+   */
+  rotate?: number
+  /**
+   * 镜像翻转：'none' | 'horizontal' | 'vertical' | 'both'
+   */
+  flip?: string
+  /**
+   * 是否开启 360° 持续旋转动画
+   */
+  spin?: boolean
+  /**
+   * 旋转动画单圈时长（单位：ms）
+   */
+  spinDuration?: number
+  /**
+   * 整体不透明度（0 ~ 1）
+   */
+  opacity?: number
+  /**
+   * 容器背景色
+   */
+  bgColor?: string
+  /**
+   * 容器圆角（数字默认 px，支持 '50%'、'12rpx' 等）
+   */
+  radius?: string | number
+  /**
+   * 容器内边距（数字默认 px，支持 '8rpx' 等）
+   */
+  padding?: string | number
+  /**
+   * 是否禁用点击（禁用时不触发 click，且未显式设置 opacity 时自动半透明）
+   */
+  disabled?: boolean
+  /**
+   * 点击时是否阻止事件冒泡
+   */
+  stopPropagation?: boolean
+  /**
+   * 是否启用内存缓存与同路径并发请求合并
+   */
+  cache?: boolean
+  /**
+   * 异步加载完成前的占位背景色
+   */
+  placeholderColor?: string
+  /**
+   * 是否在控制台打印提取到的颜色槽位信息（开发调试辅助）
+   */
+  debug?: boolean
+  /**
+   * 自定义根节点附加类名
+   */
+  customClass?: string
+  /**
+   * 自定义根节点附加内联样式（字符串或 UTSJSONObject）
+   */
+  customStyle?: string | UTSJSONObject
+}
+
+const props = withDefaults(defineProps<KaSvgProps>(), {
+  src: '',
+  color: '',
+  colors: () => [] as string[],
+  colorMode: 'unique',
+  colorMap: null,
+  size: '',
+  width: '',
+  height: '',
+  mode: 'aspectFit',
+  strokeWidth: '',
+  rotate: 0,
+  flip: 'none',
+  spin: false,
+  spinDuration: 1000,
+  opacity: 1,
+  bgColor: '',
+  radius: '',
+  padding: '',
+  disabled: false,
+  stopPropagation: false,
+  cache: true,
+  placeholderColor: '',
+  debug: false,
+  customClass: '',
+  customStyle: ''
+})
+
+const emit = defineEmits<{
+  click: [e: UniPointerEvent]
+  load: [detail: KaSvgLoadDetail]
+  error: [detail: KaSvgErrorDetail]
+}>()
+
+const rawSvgText = ref<string>('')
+const renderedSvgText = ref<string>('')
+const extractedColors = ref<string[]>([] as string[])
+const extractedUniqueColors = ref<string[]>([] as string[])
+const isLoading = ref<boolean>(false)
+const hasError = ref<boolean>(false)
+
+let loadTaskSeq = 0
+let unmounted = false
+
+// #ifdef APP
+let nativeSvgController: NativeSvgView | null = null
+// #endif
+
+const normalizedMode = computed((): string => {
+  if (props.mode == 'aspectFill' || props.mode == 'scaleToFill') {
+    return props.mode
+  }
+  return 'aspectFit'
+})
+
+const normalizedStrokeWidth = computed((): string => {
+  if (props.strokeWidth == null) {
+    return ''
+  }
+  if (typeof props.strokeWidth == 'number') {
+    const n = props.strokeWidth as number
+    return !isNaN(n) && n > 0 ? `${n}` : ''
+  }
+  if (typeof props.strokeWidth == 'string') {
+    return (props.strokeWidth as string).trim()
+  }
+  return ''
+})
+
+const rootClassStr = computed((): string => {
+  const list: string[] = ['ka-svg']
+  const rad = formatUnit(props.radius)
+  if (rad.length > 0 || normalizedMode.value == 'aspectFill') {
+    list.push('ka-svg--clip')
+  }
+  if (props.disabled) {
+    list.push('ka-svg--disabled')
+  }
+  if (props.customClass.trim().length > 0) {
+    list.push(props.customClass.trim())
+  }
+  return list.join(' ')
+})
+
+function mergeCustomStyleIntoObj(target: UTSJSONObject, custom: any | null): void {
+  if (custom == null) {
+    return
+  }
+  if (typeof custom == 'string') {
+    const cssStr = (custom as string).trim()
+    if (cssStr.length == 0) {
+      return
+    }
+    const pairs = cssStr.split(';')
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i].trim()
+      const colonIdx = pair.indexOf(':')
+      if (colonIdx > 0) {
+        const key = pair.substring(0, colonIdx).trim()
+        const val = pair.substring(colonIdx + 1).trim()
+        if (key.length > 0 && val.length > 0) {
+          target[key] = val
+        }
+      }
+    }
+    return
+  }
+  if (typeof custom == 'object') {
+    try {
+      const m = (custom as UTSJSONObject).toMap()
+      m.forEach((v: any | null, k: string) => {
+        if (v != null) {
+          target[k] = `${v}`
+        }
+      })
+    } catch (_e) {}
+  }
+}
+
+const rootStyleObj = computed((): UTSJSONObject => {
+  const style: UTSJSONObject = {}
+  const w = formatUnit(props.width)
+  const h = formatUnit(props.height)
+  const s = formatUnit(props.size)
+
+  if (w.length > 0) {
+    style['width'] = w
+  } else if (s.length > 0) {
+    style['width'] = s
+  }
+
+  if (h.length > 0) {
+    style['height'] = h
+  } else if (s.length > 0) {
+    style['height'] = s
+  }
+
+  if (isLoading.value && props.placeholderColor.trim().length > 0) {
+    style['backgroundColor'] = props.placeholderColor.trim()
+  } else if (props.bgColor.trim().length > 0) {
+    style['backgroundColor'] = props.bgColor.trim()
+  }
+
+  const rad = formatUnit(props.radius)
+  if (rad.length > 0) {
+    style['borderRadius'] = rad
+  }
+
+  const pad = formatUnit(props.padding)
+  if (pad.length > 0) {
+    style['padding'] = pad
+  }
+
+  let op = props.opacity
+  if (op < 0) {
+    op = 0
+  } else if (op > 1) {
+    op = 1
+  }
+  if (props.disabled && op == 1) {
+    style['opacity'] = '0.4'
+  } else if (op != 1) {
+    style['opacity'] = `${op}`
+  }
+
+  mergeCustomStyleIntoObj(style, props.customStyle)
+  return style
+})
+
+const spinWrapperClassStr = computed((): string => {
+  return props.spin ? 'ka-svg__spin ka-svg--spin' : 'ka-svg__spin'
+})
+
+const spinWrapperStyleObj = computed((): UTSJSONObject => {
+  const style: UTSJSONObject = {}
+  if (props.spin && props.spinDuration > 0 && props.spinDuration != 1000) {
+    style['animationDuration'] = `${props.spinDuration}ms`
+  }
+  return style
+})
+
+const transformStyleObj = computed((): UTSJSONObject => {
+  const style: UTSJSONObject = {}
+  const transforms: string[] = []
+  if (props.rotate != 0 && !isNaN(props.rotate)) {
+    transforms.push(`rotate(${props.rotate}deg)`)
+  }
+  if (props.flip == 'horizontal') {
+    transforms.push('scaleX(-1)')
+  } else if (props.flip == 'vertical') {
+    transforms.push('scaleY(-1)')
+  } else if (props.flip == 'both') {
+    transforms.push('scale(-1, -1)')
+  }
+  if (transforms.length > 0) {
+    style['transform'] = transforms.join(' ')
+  }
+  return style
+})
+
+// #ifndef APP
+const dataUri = computed((): string => {
+  if (renderedSvgText.value.length == 0) {
+    return ''
+  }
+  return svgToDataUri(renderedSvgText.value)
+})
+// #endif
+
+function syncProcessedSvg(): void {
+  if (rawSvgText.value.length == 0) {
+    renderedSvgText.value = ''
+    extractedColors.value = [] as string[]
+    extractedUniqueColors.value = [] as string[]
+    // #ifdef APP
+    nativeSvgController?.updateSvg('', normalizedMode.value)
+    // #endif
+    return
+  }
+
+  const result = processSvg(rawSvgText.value, {
+    color: props.color,
+    colors: props.colors,
+    colorMode: props.colorMode,
+    colorMap: props.colorMap,
+    strokeWidth: normalizedStrokeWidth.value,
+    mode: normalizedMode.value
+  })
+
+  if (result.svg.length == 0) {
+    renderedSvgText.value = ''
+    hasError.value = true
+    const errDetail: KaSvgErrorDetail = {
+      message: '[kaka-svg] Invalid SVG content',
+      src: props.src
+    }
+    emit('error', errDetail)
+    return
+  }
+
+  renderedSvgText.value = result.svg
+  extractedColors.value = result.colors
+  extractedUniqueColors.value = result.uniqueColors
+
+  if (props.debug) {
+    console.log(
+      '[kaka-svg] colors:',
+      result.colors,
+      '| uniqueColors:',
+      result.uniqueColors
+    )
+  }
+
+  // #ifdef APP
+  nativeSvgController?.updateSvg(result.svg, normalizedMode.value)
+  // #endif
+
+  const loadDetail: KaSvgLoadDetail = {
+    colors: result.colors,
+    uniqueColors: result.uniqueColors,
+    svg: result.svg
+  }
+  emit('load', loadDetail)
+}
+
+function loadAndRender(forceNoCache: boolean): void {
+  const currentSrc = props.src.trim()
+  const taskId = ++loadTaskSeq
+
+  if (currentSrc.length == 0) {
+    isLoading.value = false
+    hasError.value = false
+    rawSvgText.value = ''
+    syncProcessedSvg()
+    return
+  }
+
+  hasError.value = false
+  const isInline =
+    currentSrc.startsWith('<') ||
+    currentSrc.toLowerCase().startsWith('data:image/svg+xml')
+  isLoading.value = !isInline
+
+  const useCache = forceNoCache ? false : props.cache
+  loadSvgSource(currentSrc, useCache)
+    .then((svgContent: string) => {
+      if (unmounted || taskId != loadTaskSeq) {
+        return
+      }
+      isLoading.value = false
+      if (svgContent.trim().length == 0) {
+        hasError.value = true
+        rawSvgText.value = ''
+        syncProcessedSvg()
+        const errDetail: KaSvgErrorDetail = {
+          message: '[kaka-svg] Empty SVG source',
+          src: currentSrc
+        }
+        emit('error', errDetail)
+        return
+      }
+      rawSvgText.value = svgContent
+      syncProcessedSvg()
+    })
+    .catch((err: any | null) => {
+      if (unmounted || taskId != loadTaskSeq) {
+        return
+      }
+      isLoading.value = false
+      hasError.value = true
+      rawSvgText.value = ''
+      syncProcessedSvg()
+      const msg = err != null ? `${err}` : '[kaka-svg] Failed to load SVG'
+      if (props.debug) {
+        console.error(msg)
+      }
+      const errDetail: KaSvgErrorDetail = {
+        message: msg,
+        src: currentSrc
+      }
+      emit('error', errDetail)
+    })
+}
+
+watch(
+  (): string => props.src,
+  () => {
+    loadAndRender(false)
+  },
+  { immediate: true }
+)
+
+watch(
+  [
+    (): string => props.color,
+    (): string[] => props.colors,
+    (): string => props.colorMode,
+    (): UTSJSONObject | null => props.colorMap,
+    (): string => normalizedStrokeWidth.value,
+    (): string => normalizedMode.value
+  ],
+  () => {
+    if (rawSvgText.value.length > 0 && !hasError.value) {
+      syncProcessedSvg()
+    }
+  },
+  { deep: true }
+)
+
+// #ifdef APP
+watch(
+  [
+    (): any | null => props.size,
+    (): any | null => props.width,
+    (): any | null => props.height
+  ],
+  () => {
+    if (renderedSvgText.value.length > 0 && nativeSvgController != null) {
+      nativeSvgController!.updateSvg(renderedSvgText.value, normalizedMode.value)
+    }
+  }
+)
+
+function onNativeViewInit(e: UniNativeViewInitEvent): void {
+  nativeSvgController?.destroy()
+  nativeSvgController = new NativeSvgView(e.detail.element)
+  if (renderedSvgText.value.length > 0) {
+    nativeSvgController!.updateSvg(renderedSvgText.value, normalizedMode.value)
+  }
+}
+// #endif
+
+function handleClick(e: UniPointerEvent): void {
+  if (props.stopPropagation) {
+    e.stopPropagation()
+  }
+  if (props.disabled) {
+    return
+  }
+  emit('click', e)
+}
+
+function reload(): void {
+  loadAndRender(true)
+}
+
+function getColors(): string[] {
+  return extractedColors.value
+}
+
+function getUniqueColors(): string[] {
+  return extractedUniqueColors.value
+}
+
+function getSvgHtml(): string {
+  return renderedSvgText.value
+}
+
+defineExpose({
+  reload,
+  getColors,
+  getUniqueColors,
+  getSvgHtml
+})
+
+onUnmounted(() => {
+  unmounted = true
+  loadTaskSeq += 1
+  // #ifdef APP
+  nativeSvgController?.destroy()
+  nativeSvgController = null
+  // #endif
+})
+</script>
+
+<style>
+@keyframes kaSvgSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.ka-svg {
+  width: 24px;
+  height: 24px;
+  position: relative;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ka-svg--clip {
+  overflow: hidden;
+}
+
+.ka-svg__spin {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.ka-svg--spin {
+  animation-name: kaSvgSpin;
+  animation-duration: 1000ms;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.ka-svg__inner {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.ka-svg__media {
+  width: 100%;
+  height: 100%;
+}
+
+.ka-svg__state {
+  position: absolute;
+  top: 0px;
+  left: 0px;
+  right: 0px;
+  bottom: 0px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+</style>
+
+<!-- #ifdef WEB -->
+<style>
+.ka-svg {
+  cursor: pointer;
+  user-select: none;
+}
+
+.ka-svg--disabled {
+  cursor: not-allowed;
+}
+</style>
+<!-- #endif -->

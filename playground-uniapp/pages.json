@@ -1,0 +1,23 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationBarTitleText": "kaka-plugins (uni-app)"
+      }
+    },
+    {
+      "path": "pages/kaka-svg/index",
+      "style": {
+        "navigationBarTitleText": "kaka-svg 多色矢量测试"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "kaka-plugins (uni-app)",
+    "navigationBarBackgroundColor": "#FFFFFF",
+    "backgroundColor": "#F5F7FA"
+  },
+  "uniIdRouter": {}
+}

@@ -1,0 +1,20 @@
+# HBuilderX & 编译缓存
+unpackage/
+node_modules/
+.hbuilderx/
+vapor/
+
+# 传统 uni-app 演练场自动同步产物（由 scripts/sync-uniapp-playground.cjs 在运行前自动同步，Git 保持单一数据源）
+playground-uniapp/uni_modules/
+playground-uniapp/static/
+playground-uniapp/unpackage/
+playground-uniapp/node_modules/
+playground-uniapp/.hbuilderx/
+
+# 操作系统与编辑器本地缓存
+.DS_Store
+Thumbs.db
+*.log
+package-lock.json
+yarn.lock
+pnpm-lock.yaml

@@ -1,0 +1,141 @@
+// #ifdef UNI-APP-X
+import { SVGKImage, SVGKSourceString } from 'SVGKit'
+import { UIView, UIImageView, UIColor } from 'UIKit'
+import { DispatchQueue } from 'Dispatch'
+import type { INativeSvgView } from '../interface.uts'
+// #endif
+
+export type {
+  KaSvgMode,
+  KaSvgColorMode,
+  KaSvgFlip,
+  KaSvgColorizeOptions,
+  KaSvgProcessResult,
+  KaSvgLoadDetail,
+  KaSvgErrorDetail
+} from '../interface.uts'
+
+export {
+  formatUnit,
+  normalizeColorKey,
+  utf8ToBase64,
+  base64ToUtf8,
+  svgToDataUri,
+  decodeSvgDataUri,
+  normalizeSvg,
+  extractSvgColors,
+  extractUniqueSvgColors,
+  processSvg,
+  colorizeSvg,
+  loadSvgSource,
+  clearSvgCache
+} from '../svg-core.uts'
+
+// #ifdef UNI-APP-X
+export class NativeSvgView implements INativeSvgView {
+  $element: UniNativeViewElement
+  imageView: UIImageView | null = null
+  private destroyed: boolean = false
+  private lastSvgHtml: string = ''
+  private lastMode: string = 'aspectFit'
+
+  constructor(element: UniNativeViewElement) {
+    this.$element = element
+    super.init()
+    this.bindView()
+  }
+
+  private resolveContentMode(mode: string): UIView.ContentMode {
+    if (mode == 'aspectFill') {
+      return UIView.ContentMode.scaleAspectFill
+    }
+    if (mode == 'scaleToFill') {
+      return UIView.ContentMode.scaleToFill
+    }
+    return UIView.ContentMode.scaleAspectFit
+  }
+
+  private bindView(): void {
+    const view = new UIImageView()
+    view.contentMode = UIView.ContentMode.scaleAspectFit
+    view.clipsToBounds = true
+    view.backgroundColor = UIColor.clear
+    view.isOpaque = false
+    this.imageView = view
+    this.$element.bindIOSView(view)
+  }
+
+  private applySvgOnMain(svgHtml: string, mode: string, retryAfterLayout: boolean): void {
+    if (this.destroyed || this.imageView == null) {
+      return
+    }
+    const view = this.imageView!
+    view.contentMode = this.resolveContentMode(mode)
+
+    if (svgHtml.length == 0) {
+      view.image = null
+      return
+    }
+
+    const source = SVGKSourceString.source(fromContentsOf = svgHtml)
+    const imageOpt = new SVGKImage(source = source)
+    if (imageOpt == null) {
+      return
+    }
+    const svgImage: SVGKImage = imageOpt!
+
+    view.layoutIfNeeded()
+    const b = view.bounds
+    if (b.size.width > 0 && b.size.height > 0) {
+      if (mode == 'aspectFill' || mode == 'scaleToFill') {
+        const maxSide = b.size.width > b.size.height ? b.size.width : b.size.height
+        let targetSize = b.size
+        targetSize.width = maxSide
+        targetSize.height = maxSide
+        svgImage.scaleToFit(inside = targetSize)
+      } else {
+        svgImage.scaleToFit(inside = b.size)
+      }
+      view.image = svgImage.uiImage
+    } else {
+      // 首次挂载尚未完成 Flexbox 布局时先按规范化固有尺寸渲染，并在下一主线程循环按真实尺寸重采样确保高清
+      view.image = svgImage.uiImage
+      if (retryAfterLayout) {
+        DispatchQueue.main.async(execute = (): void => {
+          if (this.destroyed || this.imageView == null) {
+            return
+          }
+          const nextBounds = this.imageView!.bounds
+          if (nextBounds.size.width > 0 && nextBounds.size.height > 0) {
+            this.applySvgOnMain(this.lastSvgHtml, this.lastMode, false)
+          }
+        })
+      }
+    }
+  }
+
+  updateSvg(colorfulSvgHtml: string, mode: string = 'aspectFit'): void {
+    if (this.destroyed) {
+      return
+    }
+    this.lastSvgHtml = colorfulSvgHtml
+    this.lastMode = mode
+    DispatchQueue.main.async(execute = (): void => {
+      this.applySvgOnMain(colorfulSvgHtml, mode, true)
+    })
+  }
+
+  destroy(): void {
+    this.destroyed = true
+    this.lastSvgHtml = ''
+    const view = this.imageView
+    this.imageView = null
+    if (view != null) {
+      DispatchQueue.main.async(execute = (): void => {
+        view.image = null
+      })
+    }
+    UTSiOS.destroyInstance(this)
+  }
+}
+// #endif

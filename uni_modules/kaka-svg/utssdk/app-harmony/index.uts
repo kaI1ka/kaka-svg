@@ -1,0 +1,85 @@
+// #ifdef UNI-APP-X
+import { buildSvg } from './builder.ets'
+import type { INativeSvgView } from '../interface.uts'
+// #endif
+
+export type {
+  KaSvgMode,
+  KaSvgColorMode,
+  KaSvgFlip,
+  KaSvgColorizeOptions,
+  KaSvgProcessResult,
+  KaSvgLoadDetail,
+  KaSvgErrorDetail
+} from '../interface.uts'
+
+export {
+  formatUnit,
+  normalizeColorKey,
+  utf8ToBase64,
+  base64ToUtf8,
+  svgToDataUri,
+  decodeSvgDataUri,
+  normalizeSvg,
+  extractSvgColors,
+  extractUniqueSvgColors,
+  processSvg,
+  colorizeSvg,
+  loadSvgSource,
+  clearSvgCache
+} from '../svg-core.uts'
+
+// #ifdef UNI-APP-X
+type BuilderSvgParams = {
+  svgHtml: string
+  mode: string
+}
+
+export class NativeSvgView implements INativeSvgView {
+  $element: UniNativeViewElement
+  private params: BuilderSvgParams = {
+    svgHtml: '',
+    mode: 'aspectFit'
+  }
+  private harmonyBuilderNode: ComponentContent | null = null
+  private destroyed: boolean = false
+
+  constructor(element: UniNativeViewElement) {
+    this.$element = element
+    this.bindView()
+  }
+
+  private bindView(): void {
+    this.$element.bindHarmonyWrappedBuilder(
+      wrapBuilder<[BuilderSvgParams]>(buildSvg),
+      this.params
+    )
+    if (typeof this.$element['getHarmonyComponentContent'] === 'function') {
+      this.harmonyBuilderNode = (
+        this.$element as ESObject
+      ).getHarmonyComponentContent() as ComponentContent
+    } else {
+      this.harmonyBuilderNode = this.$element.getHarmonyBuilderNode()
+    }
+    this.$element.bindHarmonyController(this)
+  }
+
+  updateSvg(colorfulSvgHtml: string, mode: string = 'aspectFit'): void {
+    if (this.destroyed) {
+      return
+    }
+    const nextParams: BuilderSvgParams = {
+      svgHtml: colorfulSvgHtml,
+      mode: mode
+    }
+    this.params = nextParams
+    this.harmonyBuilderNode?.update(nextParams)
+  }
+
+  destroy(): void {
+    this.destroyed = true
+    this.harmonyBuilderNode?.dispose()
+    this.harmonyBuilderNode = null
+  }
+}
+// #endif

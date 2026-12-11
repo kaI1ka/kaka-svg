@@ -1,0 +1,1000 @@
+/**
+ * kaka-svg UTS 强类型核心引擎
+ * 涵盖：SVG 规范化、多模式颜色提取与染色、线条粗细覆盖、纯算法 UTF-8 Base64 编解码、跨端文件/网络读取与内存缓存
+ */
+
+export type KaSvgMode = 'aspectFit' | 'aspectFill' | 'scaleToFill'
+export type KaSvgColorMode = 'index' | 'unique'
+export type KaSvgFlip = 'none' | 'horizontal' | 'vertical' | 'both'
+
+export type KaSvgColorizeOptions = {
+  color?: string | null
+  colors?: string[] | null
+  colorMode?: string | null
+  colorMap?: UTSJSONObject | null
+  strokeWidth?: string | null
+  mode?: string | null
+}
+
+export type KaSvgProcessResult = {
+  svg: string
+  colors: string[]
+  uniqueColors: string[]
+}
+
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+const IGNORE_PAINT_VALUES: string[] = [
+  'none',
+  'transparent',
+  'inherit',
+  'initial',
+  'unset',
+  'context-fill',
+  'context-stroke'
+]
+
+const svgTextCache = new Map<string, string>()
+const svgInflightMap = new Map<string, Promise<string>>()
+
+/**
+ * 格式化尺寸单位：纯数字或数字字符串自动补 px，带单位字符串原样返回
+ */
+export function formatUnit(val: any | null): string {
+  if (val == null) {
+    return ''
+  }
+  if (typeof val == 'number') {
+    const num = val as number
+    if (isNaN(num)) {
+      return ''
+    }
+    return `${num}px`
+  }
+  if (typeof val == 'string') {
+    const str = (val as string).trim()
+    if (str.length == 0) {
+      return ''
+    }
+    const numericPattern = /^-?\d+(\.\d+)?$/
+    if (numericPattern.test(str)) {
+      return `${str}px`
+    }
+    return str
+  }
+  return ''
+}
+
+/**
+ * 纯算法 UTF-8 字符串转 Base64（不依赖全局 TextEncoder / btoa，全端一致）
+ */
+export function utf8ToBase64(input: string): string {
+  if (input.length == 0) {
+    return ''
+  }
+  const bytes: number[] = []
+  let i = 0
+  const len = input.length
+  while (i < len) {
+    let code = input.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+      const next = input.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000
+        i += 1
+      }
+    }
+    if (code < 0x80) {
+      bytes.push(code)
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6))
+      bytes.push(0x80 | (code & 0x3f))
+    } else if (code < 0x10000) {
+      bytes.push(0xe0 | (code >> 12))
+      bytes.push(0x80 | ((code >> 6) & 0x3f))
+      bytes.push(0x80 | (code & 0x3f))
+    } else {
+      bytes.push(0xf0 | (code >> 18))
+      bytes.push(0x80 | ((code >> 12) & 0x3f))
+      bytes.push(0x80 | ((code >> 6) & 0x3f))
+      bytes.push(0x80 | (code & 0x3f))
+    }
+    i += 1
+  }
+
+  const out: string[] = []
+  const byteLen = bytes.length
+  let j = 0
+  while (j < byteLen) {
+    const b0 = bytes[j]
+    const hasB1 = j + 1 < byteLen
+    const hasB2 = j + 2 < byteLen
+    const b1 = hasB1 ? bytes[j + 1] : 0
+    const b2 = hasB2 ? bytes[j + 2] : 0
+
+    const triplet = (b0 << 16) | (b1 << 8) | b2
+    out.push(BASE64_CHARS.charAt((triplet >> 18) & 0x3f))
+    out.push(BASE64_CHARS.charAt((triplet >> 12) & 0x3f))
+    out.push(hasB1 ? BASE64_CHARS.charAt((triplet >> 6) & 0x3f) : '=')
+    out.push(hasB2 ? BASE64_CHARS.charAt(triplet & 0x3f) : '=')
+    j += 3
+  }
+  return out.join('')
+}
+
+/**
+ * 纯算法 Base64 解码为 UTF-8 字符串（用于解析输入的 data:image/svg+xml;base64,...）
+ */
+export function base64ToUtf8(b64: string): string {
+  if (b64.length == 0) {
+    return ''
+  }
+  const clean = b64.replace(/[\r\n\s]/g, '')
+  const bytes: number[] = []
+  let buffer = 0
+  let bits = 0
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean.charAt(i)
+    if (ch == '=') {
+      break
+    }
+    const idx = BASE64_CHARS.indexOf(ch)
+    if (idx < 0) {
+      continue
+    }
+    buffer = (buffer << 6) | idx
+    bits += 6
+    if (bits >= 8) {
+      bits -= 8
+      bytes.push((buffer >> bits) & 0xff)
+    }
+  }
+
+  const chars: string[] = []
+  let k = 0
+  const n = bytes.length
+  while (k < n) {
+    const c0 = bytes[k]
+    if (c0 < 0x80) {
+      chars.push(String.fromCharCode(c0))
+      k += 1
+    } else if ((c0 & 0xe0) == 0xc0 && k + 1 < n) {
+      const code = ((c0 & 0x1f) << 6) | (bytes[k + 1] & 0x3f)
+      chars.push(String.fromCharCode(code))
+      k += 2
+    } else if ((c0 & 0xf0) == 0xe0 && k + 2 < n) {
+      const code =
+        ((c0 & 0x0f) << 12) |
+        ((bytes[k + 1] & 0x3f) << 6) |
+        (bytes[k + 2] & 0x3f)
+      chars.push(String.fromCharCode(code))
+      k += 3
+    } else if ((c0 & 0xf8) == 0xf0 && k + 3 < n) {
+      const codePoint =
+        ((c0 & 0x07) << 18) |
+        ((bytes[k + 1] & 0x3f) << 12) |
+        ((bytes[k + 2] & 0x3f) << 6) |
+        (bytes[k + 3] & 0x3f)
+      const offset = codePoint - 0x10000
+      chars.push(String.fromCharCode(0xd800 + (offset >> 10)))
+      chars.push(String.fromCharCode(0xdc00 + (offset & 0x3ff)))
+      k += 4
+    } else {
+      k += 1
+    }
+  }
+  return chars.join('')
+}
+
+/**
+ * 将 SVG XML 编码为全端通用的 Base64 Data URI（标准 MIME 头，兼容微信/支付宝/抖音/百度/H5/App-Vue）
+ */
+export function svgToDataUri(svgHtml: string): string {
+  if (svgHtml.length == 0) {
+    return ''
+  }
+  return `data:image/svg+xml;base64,${utf8ToBase64(svgHtml)}`
+}
+
+/**
+ * 判断颜色值是否为可替换的实色值（排除 none / transparent / url(#gradient) 等）
+ */
+function isReplaceablePaint(rawColor: string): boolean {
+  const trimmed = rawColor.trim()
+  if (trimmed.length == 0) {
+    return false
+  }
+  const lower = trimmed.toLowerCase()
+  if (IGNORE_PAINT_VALUES.includes(lower)) {
+    return false
+  }
+  if (lower.startsWith('url(')) {
+    return false
+  }
+  return true
+}
+
+/**
+ * 归一化颜色键（大小写归一、#rgb/#rgba 自动展开为 #rrggbb/#rrggbbaa、rgb/hsl 空白归一，用于 unique 去重与 colorMap 匹配）
+ */
+export function normalizeColorKey(rawColor: string): string {
+  const s = rawColor.trim().toLowerCase()
+  if (/^#[0-9a-f]{3}$/.test(s)) {
+    const r = s.charAt(1)
+    const g = s.charAt(2)
+    const b = s.charAt(3)
+    return `#${r}${r}${g}${g}${b}${b}`
+  }
+  if (/^#[0-9a-f]{4}$/.test(s)) {
+    const r = s.charAt(1)
+    const g = s.charAt(2)
+    const b = s.charAt(3)
+    const a = s.charAt(4)
+    return `#${r}${r}${g}${g}${b}${b}${a}${a}`
+  }
+  if (s.indexOf('(') > 0) {
+    return s.replace(/\s+/g, '')
+  }
+  return s
+}
+
+/**
+ * 拆分 CSS 属性值中的 !important 后缀
+ */
+function splitImportantSuffix(rawVal: string): string[] {
+  const trimmed = rawVal.trim()
+  const lower = trimmed.toLowerCase()
+  const impIdx = lower.lastIndexOf('!important')
+  if (impIdx > 0 && impIdx + 10 == lower.length) {
+    return [trimmed.substring(0, impIdx).trim(), ' !important']
+  }
+  return [trimmed, '']
+}
+
+/**
+ * 解析 colorMap UTSJSONObject 为大小写无关的 Map
+ */
+function buildNormalizedColorMap(colorMap: UTSJSONObject | null): Map<string, string> {
+  const result = new Map<string, string>()
+  if (colorMap == null) {
+    return result
+  }
+  const rawMap = colorMap.toMap()
+  rawMap.forEach((value: any | null, key: string) => {
+    if (value != null && typeof value == 'string') {
+      const strVal = (value as string).trim()
+      if (strVal.length > 0) {
+        result.set(normalizeColorKey(key), strVal)
+      }
+    }
+  })
+  return result
+}
+
+/**
+ * 根据 mode 计算对应的 SVG preserveAspectRatio 值
+ */
+function getPreserveAspectRatio(mode: string | null): string {
+  if (mode == 'scaleToFill') {
+    return 'none'
+  }
+  if (mode == 'aspectFill') {
+    return 'xMidYMid slice'
+  }
+  return 'xMidYMid meet'
+}
+
+/**
+ * 解析 SVG 尺寸数值（仅接受纯数字或 px 单位，拒绝百分比 %）
+ */
+function parseSvgDimension(raw: string | null): number {
+  if (raw == null) {
+    return 0
+  }
+  const s = raw.trim()
+  if (s.length == 0 || s.endsWith('%')) {
+    return 0
+  }
+  const match = s.match(/^(\d+(?:\.\d+)?)(px)?$/i)
+  if (match != null && match.length > 1 && match[1] != null) {
+    const n = parseFloat(match[1]!)
+    if (!isNaN(n) && n > 0) {
+      return n
+    }
+  }
+  return 0
+}
+
+/**
+ * 读取开标签中的指定属性值
+ */
+function getTagAttribute(openTag: string, attrName: string): string | null {
+  const pattern = new RegExp(`\\s${attrName}\\s*=\\s*(['"])([^'"]*)\\1`, 'i')
+  const m = openTag.match(pattern)
+  if (m != null && m.length > 2 && m[2] != null) {
+    return m[2]!
+  }
+  return null
+}
+
+/**
+ * 设置或更新开标签中的属性值
+ */
+function setTagAttribute(openTag: string, attrName: string, attrValue: string): string {
+  const pattern = new RegExp(`(\\s${attrName}\\s*=\\s*)(['"])([^'"]*)\\2`, 'i')
+  if (pattern.test(openTag)) {
+    return openTag.replace(
+      pattern,
+      (
+        _match: string,
+        prefix: string | null,
+        quote: string | null,
+        _oldVal: string | null,
+        _offset: number,
+        _input: string
+      ): string => {
+        const p = prefix != null ? prefix : ` ${attrName}=`
+        const q = quote != null ? quote : '"'
+        return `${p}${q}${attrValue}${q}`
+      }
+    )
+  }
+  if (openTag.endsWith('/>')) {
+    return openTag.substring(0, openTag.length - 2) + ` ${attrName}="${attrValue}"/>`
+  }
+  if (openTag.endsWith('>')) {
+    return openTag.substring(0, openTag.length - 1) + ` ${attrName}="${attrValue}">`
+  }
+  return openTag
+}
+
+/**
+ * 规范化 SVG XML：
+ * 1. 清理 UTF-8 BOM、前后空白与 <!DOCTYPE ...>（避免 AndroidSVG / SVGKit / @ohos/svg XML 解析失败）
+ * 2. 补齐 xmlns 与 xmlns:xlink
+ * 3. 双向补齐 viewBox 与数值 width/height，并将过小/过大固有尺寸等比规整到 256~1024 区间以保障多端清晰度与防 OOM
+ * 4. 同步 preserveAspectRatio 以对齐各端缩放裁剪表现
+ */
+export function normalizeSvg(rawSvg: string, mode: string | null = 'aspectFit'): string {
+  if (rawSvg.length == 0) {
+    return ''
+  }
+  let svg = rawSvg.replace(/^\uFEFF/, '').trim()
+  svg = svg.replace(/<!DOCTYPE[^>]*>/gi, '').trim()
+
+  const svgStart = svg.search(/<svg[\s>]/i)
+  if (svgStart < 0) {
+    return ''
+  }
+  const tagEnd = svg.indexOf('>', svgStart)
+  if (tagEnd < 0) {
+    return ''
+  }
+
+  let openTag = svg.substring(svgStart, tagEnd + 1)
+  const rest = svg.substring(tagEnd + 1)
+
+  if (getTagAttribute(openTag, 'xmlns') == null) {
+    openTag = setTagAttribute(openTag, 'xmlns', 'http://www.w3.org/2000/svg')
+  }
+  if (
+    (svg.indexOf('xlink:href') >= 0 || openTag.indexOf('xlink:') >= 0) &&
+    getTagAttribute(openTag, 'xmlns:xlink') == null
+  ) {
+    openTag = setTagAttribute(openTag, 'xmlns:xlink', 'http://www.w3.org/1999/xlink')
+  }
+
+  const rawViewBox = getTagAttribute(openTag, 'viewBox')
+  let vbW = 0
+  let vbH = 0
+  if (rawViewBox != null) {
+    const parts = rawViewBox.trim().split(/[\s,]+/)
+    if (parts.length == 4) {
+      const pw = parseFloat(parts[2])
+      const ph = parseFloat(parts[3])
+      if (!isNaN(pw) && !isNaN(ph) && pw > 0 && ph > 0) {
+        vbW = pw
+        vbH = ph
+      }
+    }
+  }
+
+  const attrW = parseSvgDimension(getTagAttribute(openTag, 'width'))
+  const attrH = parseSvgDimension(getTagAttribute(openTag, 'height'))
+
+  if (vbW <= 0 || vbH <= 0) {
+    if (attrW > 0 && attrH > 0) {
+      vbW = attrW
+      vbH = attrH
+    } else {
+      vbW = 100
+      vbH = 100
+    }
+    openTag = setTagAttribute(openTag, 'viewBox', `0 0 ${vbW} ${vbH}`)
+  }
+
+  // 计算等比规整后的固有数值宽高（保持精确宽高比，避免小尺寸取整失真或超大尺寸 OOM）
+  let intrinsicW = vbW
+  let intrinsicH = vbH
+  const maxSide = intrinsicW > intrinsicH ? intrinsicW : intrinsicH
+  if (maxSide > 0 && maxSide < 256) {
+    const upScale = 256 / maxSide
+    intrinsicW = Math.round(intrinsicW * upScale * 100) / 100
+    intrinsicH = Math.round(intrinsicH * upScale * 100) / 100
+  } else if (maxSide > 1024) {
+    const downScale = 1024 / maxSide
+    intrinsicW = Math.round(intrinsicW * downScale * 100) / 100
+    intrinsicH = Math.round(intrinsicH * downScale * 100) / 100
+  }
+
+  openTag = setTagAttribute(openTag, 'width', `${intrinsicW}`)
+  openTag = setTagAttribute(openTag, 'height', `${intrinsicH}`)
+  openTag = setTagAttribute(openTag, 'preserveAspectRatio', getPreserveAspectRatio(mode))
+
+  const prefix = svg.substring(0, svgStart)
+  return prefix + openTag + rest
+}
+
+/**
+ * 线性扫描并处理 SVG 中的颜色（同时支持 XML 属性、行内 style="..." 与 <style>...</style>，自动跳过注释节点）
+ */
+function transformSvgPaints(
+  svgHtml: string,
+  onColor: (originalColor: string) => string,
+  strokeWidthOverride: string | null
+): string {
+  if (svgHtml.length == 0) {
+    return ''
+  }
+
+  const hasStrokeOverride =
+    strokeWidthOverride != null && strokeWidthOverride.trim().length > 0
+  const targetStrokeWidth = hasStrokeOverride ? strokeWidthOverride!.trim() : ''
+
+  const replaceCssColors = (cssText: string): string => {
+    let updated = cssText.replace(
+      /(^|[\s{;])(fill|stroke|stop-color)(\s*:\s*)([^;}\r\n<]+)/gi,
+      (
+        match: string,
+        prefix: string | null,
+        prop: string | null,
+        sep: string | null,
+        rawVal: string | null,
+        _offset: number,
+        _input: string
+      ): string => {
+        if (prefix == null || prop == null || sep == null || rawVal == null) {
+          return match
+        }
+        const parts = splitImportantSuffix(rawVal)
+        const cleanVal = parts[0]
+        const impSuffix = parts[1]
+        if (!isReplaceablePaint(cleanVal)) {
+          return match
+        }
+        const nextColor = onColor(cleanVal)
+        return `${prefix}${prop}${sep}${nextColor}${impSuffix}`
+      }
+    )
+
+    if (hasStrokeOverride) {
+      updated = updated.replace(
+        /(^|[\s{;])(stroke-width)(\s*:\s*)([^;}\r\n<]+)/gi,
+        (
+          match: string,
+          prefix: string | null,
+          prop: string | null,
+          sep: string | null,
+          rawVal: string | null,
+          _offset: number,
+          _input: string
+        ): string => {
+          if (prefix == null || prop == null || sep == null || rawVal == null) {
+            return match
+          }
+          const parts = splitImportantSuffix(rawVal)
+          return `${prefix}${prop}${sep}${targetStrokeWidth}${parts[1]}`
+        }
+      )
+    }
+    return updated
+  }
+
+  const replaceTagAttrs = (tagText: string): string => {
+    let updated = tagText.replace(
+      /([\s])(?:(fill|stroke|stop-color)(\s*=\s*)(['"])([^'"]*)\4|(style)(\s*=\s*)(['"])([^'"]*)\8)/gi,
+      (
+        match: string,
+        leadingSpace: string | null,
+        paintProp: string | null,
+        paintEq: string | null,
+        paintQuote: string | null,
+        paintVal: string | null,
+        styleProp: string | null,
+        styleEq: string | null,
+        styleQuote: string | null,
+        styleVal: string | null,
+        _offset: number,
+        _input: string
+      ): string => {
+        const sp = leadingSpace != null ? leadingSpace : ' '
+        if (
+          paintProp != null &&
+          paintEq != null &&
+          paintQuote != null &&
+          paintVal != null
+        ) {
+          if (!isReplaceablePaint(paintVal)) {
+            return match
+          }
+          const nextColor = onColor(paintVal.trim())
+          return `${sp}${paintProp}${paintEq}${paintQuote}${nextColor}${paintQuote}`
+        }
+        if (
+          styleProp != null &&
+          styleEq != null &&
+          styleQuote != null &&
+          styleVal != null
+        ) {
+          const nextStyle = replaceCssColors(styleVal)
+          return `${sp}${styleProp}${styleEq}${styleQuote}${nextStyle}${styleQuote}`
+        }
+        return match
+      }
+    )
+
+    if (hasStrokeOverride) {
+      updated = updated.replace(
+        /([\s])(stroke-width)(\s*=\s*)(['"])([^'"]*)\4/gi,
+        (
+          match: string,
+          sp: string | null,
+          prop: string | null,
+          eq: string | null,
+          quote: string | null,
+          _val: string | null,
+          _offset: number,
+          _input: string
+        ): string => {
+          if (sp == null || prop == null || eq == null || quote == null) {
+            return match
+          }
+          return `${sp}${prop}${eq}${quote}${targetStrokeWidth}${quote}`
+        }
+      )
+    }
+    return updated
+  }
+
+  const chunks: string[] = []
+  let pos = 0
+  const len = svgHtml.length
+
+  while (pos < len) {
+    const lt = svgHtml.indexOf('<', pos)
+    if (lt < 0) {
+      chunks.push(svgHtml.substring(pos))
+      break
+    }
+    if (lt > pos) {
+      chunks.push(svgHtml.substring(pos, lt))
+    }
+
+    // 跳过 XML 注释 <!-- ... -->，避免注释中的废弃节点占用颜色槽位
+    if (svgHtml.startsWith('<!--', lt)) {
+      const commentEnd = svgHtml.indexOf('-->', lt + 4)
+      if (commentEnd < 0) {
+        chunks.push(svgHtml.substring(lt))
+        break
+      }
+      chunks.push(svgHtml.substring(lt, commentEnd + 3))
+      pos = commentEnd + 3
+      continue
+    }
+
+    // 跳过 CDATA / XML 声明 / 闭合标签
+    if (
+      svgHtml.startsWith('<![CDATA[', lt) ||
+      svgHtml.startsWith('<?', lt) ||
+      svgHtml.startsWith('<!', lt) ||
+      svgHtml.startsWith('</', lt)
+    ) {
+      const endMarker = svgHtml.startsWith('<![CDATA[', lt) ? ']]>' : '>'
+      const closeIdx = svgHtml.indexOf(endMarker, lt + 2)
+      if (closeIdx < 0) {
+        chunks.push(svgHtml.substring(lt))
+        break
+      }
+      const nextPos = closeIdx + endMarker.length
+      chunks.push(svgHtml.substring(lt, nextPos))
+      pos = nextPos
+      continue
+    }
+
+    // 处理 <style ...>...</style> 块
+    const maybeStyle = svgHtml.substring(lt, lt + 7).toLowerCase()
+    if (
+      maybeStyle.startsWith('<style') &&
+      (maybeStyle.length < 7 ||
+        maybeStyle.charAt(6) == '>' ||
+        maybeStyle.charAt(6) == ' ' ||
+        maybeStyle.charAt(6) == '\t' ||
+        maybeStyle.charAt(6) == '\n' ||
+        maybeStyle.charAt(6) == '\r')
+    ) {
+      const styleOpenEnd = svgHtml.indexOf('>', lt + 6)
+      if (styleOpenEnd < 0) {
+        chunks.push(svgHtml.substring(lt))
+        break
+      }
+      const lowerRemaining = svgHtml.substring(styleOpenEnd + 1).toLowerCase()
+      const relStyleClose = lowerRemaining.indexOf('</style>')
+      if (relStyleClose < 0) {
+        chunks.push(svgHtml.substring(lt))
+        break
+      }
+      const styleContentStart = styleOpenEnd + 1
+      const styleContentEnd = styleContentStart + relStyleClose
+      const styleCloseEnd = styleContentEnd + 8
+
+      chunks.push(svgHtml.substring(lt, styleContentStart))
+      chunks.push(
+        replaceCssColors(svgHtml.substring(styleContentStart, styleContentEnd))
+      )
+      chunks.push(svgHtml.substring(styleContentEnd, styleCloseEnd))
+      pos = styleCloseEnd
+      continue
+    }
+
+    // 处理普通开标签 <svg ...> / <path ...> 等
+    const gt = svgHtml.indexOf('>', lt + 1)
+    if (gt < 0) {
+      chunks.push(svgHtml.substring(lt))
+      break
+    }
+    const rawTag = svgHtml.substring(lt, gt + 1)
+    chunks.push(replaceTagAttrs(rawTag))
+    pos = gt + 1
+  }
+
+  return chunks.join('')
+}
+
+/**
+ * 提取 SVG 中的所有可替换颜色列表（按文档出现顺序）
+ */
+export function extractSvgColors(svgHtml: string): string[] {
+  const colors: string[] = []
+  transformSvgPaints(
+    svgHtml,
+    (originalColor: string): string => {
+      colors.push(originalColor)
+      return originalColor
+    },
+    null
+  )
+  return colors
+}
+
+/**
+ * 提取 SVG 中去重后的可替换颜色列表（忽略大小写去重，保留首次出现的原值格式）
+ */
+export function extractUniqueSvgColors(svgHtml: string): string[] {
+  const all = extractSvgColors(svgHtml)
+  const seen = new Map<string, boolean>()
+  const unique: string[] = []
+  for (let i = 0; i < all.length; i++) {
+    const item = all[i]
+    const key = normalizeColorKey(item)
+    if (!seen.has(key)) {
+      seen.set(key, true)
+      unique.push(item)
+    }
+  }
+  return unique
+}
+
+/**
+ * 核心处理管线：提取颜色 + 多模式染色 + 线条粗细覆盖 + 尺寸与命名空间规范化
+ */
+export function processSvg(
+  rawSvg: string,
+  options: KaSvgColorizeOptions
+): KaSvgProcessResult {
+  const modeVal = options.mode != null ? options.mode! : 'aspectFit'
+  const normalizedBase = normalizeSvg(rawSvg, modeVal)
+  if (normalizedBase.length == 0) {
+    return {
+      svg: '',
+      colors: [] as string[],
+      uniqueColors: [] as string[]
+    }
+  }
+
+  const extractedColors: string[] = []
+  const uniqueKeys: string[] = []
+  const uniqueColors: string[] = []
+
+  const singleColor =
+    options.color != null && options.color!.trim().length > 0
+      ? options.color!.trim()
+      : ''
+  const multiColors = options.colors != null ? options.colors! : ([] as string[])
+  const hasMultiColors = multiColors.length > 0
+  const isIndexMode = options.colorMode == 'index'
+  const mappedColors = buildNormalizedColorMap(
+    options.colorMap != null ? options.colorMap! : null
+  )
+  const hasColorMap = mappedColors.size > 0
+  const strokeWidthVal =
+    options.strokeWidth != null && options.strokeWidth!.trim().length > 0
+      ? options.strokeWidth!.trim()
+      : null
+
+  let occurrenceIndex = 0
+
+  let processed = transformSvgPaints(
+    normalizedBase,
+    (originalColor: string): string => {
+      extractedColors.push(originalColor)
+      const normKey = normalizeColorKey(originalColor)
+      let uniqueIdx = uniqueKeys.indexOf(normKey)
+      if (uniqueIdx < 0) {
+        uniqueIdx = uniqueKeys.length
+        uniqueKeys.push(normKey)
+        uniqueColors.push(originalColor)
+      }
+
+      const currentIdx = occurrenceIndex
+      occurrenceIndex += 1
+
+      // 1. colorMap 精确映射优先级最高
+      if (hasColorMap && mappedColors.has(normKey)) {
+        return mappedColors.get(normKey)!
+      }
+
+      // 2. colors 多色数组（默认 unique 去重调色板模式，可选 index 出现顺序模式；空字符串表示跳过保留原色）
+      if (hasMultiColors) {
+        const slot = isIndexMode ? currentIdx : uniqueIdx
+        if (slot >= 0 && slot < multiColors.length) {
+          const candidate = multiColors[slot].trim()
+          if (candidate.length > 0) {
+            return candidate
+          }
+        }
+        return originalColor
+      }
+
+      // 3. color 单色全局着色
+      if (singleColor.length > 0) {
+        return singleColor
+      }
+
+      // 4. 未传任何颜色时，若 SVG 含 currentColor，在独立图片/原生渲染器中收敛为默认黑色确保全端一致
+      if (normKey == 'currentcolor') {
+        return '#000000'
+      }
+
+      return originalColor
+    },
+    strokeWidthVal
+  )
+
+  // 针对 Iconfont 等无任何显式 fill/stroke 属性的纯路径 SVG：自动在根 <svg> 注入默认 fill 实现着色
+  if (extractedColors.length == 0) {
+    let fallbackFill = ''
+    if (hasMultiColors && multiColors[0].trim().length > 0) {
+      fallbackFill = multiColors[0].trim()
+    } else if (singleColor.length > 0) {
+      fallbackFill = singleColor
+    }
+    if (fallbackFill.length > 0) {
+      const svgStart = processed.search(/<svg[\s>]/i)
+      if (svgStart >= 0) {
+        const tagEnd = processed.indexOf('>', svgStart)
+        if (tagEnd > svgStart) {
+          const openTag = processed.substring(svgStart, tagEnd + 1)
+          const existingRootFill = getTagAttribute(openTag, 'fill')
+          if (existingRootFill == null) {
+            const updatedOpenTag = setTagAttribute(openTag, 'fill', fallbackFill)
+            processed =
+              processed.substring(0, svgStart) +
+              updatedOpenTag +
+              processed.substring(tagEnd + 1)
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    svg: processed,
+    colors: extractedColors,
+    uniqueColors: uniqueColors
+  }
+}
+
+/**
+ * 便捷着色函数（返回规范化并着色后的 SVG 字符串）
+ */
+export function colorizeSvg(
+  svgHtml: string,
+  options: KaSvgColorizeOptions
+): string {
+  return processSvg(svgHtml, options).svg
+}
+
+/**
+ * 解码 data:image/svg+xml Data URI 为原始 SVG 字符串
+ */
+export function decodeSvgDataUri(dataUri: string): string {
+  const commaIdx = dataUri.indexOf(',')
+  if (commaIdx < 0) {
+    return ''
+  }
+  const meta = dataUri.substring(0, commaIdx).toLowerCase()
+  const payload = dataUri.substring(commaIdx + 1)
+  if (meta.indexOf(';base64') >= 0) {
+    return base64ToUtf8(payload)
+  }
+  try {
+    const decoded = decodeURIComponent(payload)
+    return decoded != null ? decoded : payload
+  } catch (_e) {
+    return payload
+  }
+}
+
+/**
+ * 清空 SVG 内存缓存（支持传入指定 src 或不传清空全部）
+ */
+export function clearSvgCache(src: string | null = null): void {
+  if (src != null && src.length > 0) {
+    svgTextCache.delete(src)
+  } else {
+    svgTextCache.clear()
+  }
+}
+
+/**
+ * 通过网络请求读取远程（或 Web 本地）SVG 文本
+ */
+function fetchSvgByRequest(url: string): Promise<string> {
+  const resolvedUrl = url.startsWith('//') ? `https:${url}` : url
+  return new Promise<string>((resolve, reject) => {
+    uni.request<string>({
+      url: resolvedUrl,
+      method: 'GET',
+      dataType: 'text',
+      success: (res) => {
+        const code = res.statusCode
+        if (code >= 200 && code < 300 && res.data != null) {
+          resolve(res.data as string)
+        } else {
+          reject(new Error(`[kaka-svg] HTTP ${code}: ${resolvedUrl}`))
+        }
+      },
+      fail: (err) => {
+        reject(new Error(`[kaka-svg] request failed: ${err.errMsg}`))
+      }
+    })
+  })
+}
+
+/**
+ * 通过文件系统读取本地包内或沙盒 SVG 文本（自动处理前导斜杠兼容容错）
+ */
+function readSvgFromLocalFs(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    // #ifdef WEB
+    fetchSvgByRequest(filePath)
+      .then((txt: string) => resolve(txt))
+      .catch((err: any) => reject(err))
+    // #endif
+
+    // #ifndef WEB
+    const fs = uni.getFileSystemManager()
+    const tryAlternate = (primaryErr: any) => {
+      let altPath = ''
+      if (
+        filePath.startsWith('/') &&
+        !filePath.startsWith('//') &&
+        filePath.indexOf('://') < 0
+      ) {
+        altPath = filePath.substring(1)
+      } else if (
+        !filePath.startsWith('/') &&
+        filePath.indexOf('://') < 0
+      ) {
+        altPath = '/' + filePath
+      }
+      if (altPath.length == 0) {
+        reject(primaryErr)
+        return
+      }
+      fs.readFile({
+        filePath: altPath,
+        encoding: 'utf-8',
+        success: (res2) => {
+          resolve(res2.data as string)
+        },
+        fail: (_err2) => {
+          reject(primaryErr)
+        }
+      })
+    }
+
+    fs.readFile({
+      filePath: filePath,
+      encoding: 'utf-8',
+      success: (res) => {
+        resolve(res.data as string)
+      },
+      fail: (err) => {
+        tryAlternate(new Error(`[kaka-svg] readFile failed: ${err.errMsg}`))
+      }
+    })
+    // #endif
+  })
+}
+
+/**
+ * 统一解析并加载任意类型的 SVG 输入源（支持原始 XML 字符串、Data URI、http/https URL、本地 static/沙盒文件，支持缓存与并发去重）
+ */
+export function loadSvgSource(
+  src: string,
+  useCache: boolean = true
+): Promise<string> {
+  const trimmed = src.replace(/^\uFEFF/, '').trim()
+  if (trimmed.length == 0) {
+    return Promise.resolve('')
+  }
+
+  // 1. 直接传入 SVG XML 字符串（含 <?xml / <!-- / <!DOCTYPE 开头）
+  if (trimmed.startsWith('<')) {
+    return Promise.resolve(trimmed)
+  }
+
+  // 2. 传入 data:image/svg+xml Data URI
+  if (trimmed.toLowerCase().startsWith('data:image/svg+xml')) {
+    return Promise.resolve(decodeSvgDataUri(trimmed))
+  }
+
+  // 3. 命中内存缓存
+  if (useCache && svgTextCache.has(trimmed)) {
+    return Promise.resolve(svgTextCache.get(trimmed)!)
+  }
+
+  // 4. 命中同路径并发请求复用
+  if (useCache && svgInflightMap.has(trimmed)) {
+    return svgInflightMap.get(trimmed)!
+  }
+
+  const isRemote =
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('//')
+
+  const loaderPromise = new Promise<string>((resolve, reject) => {
+    const rawPromise = isRemote
+      ? fetchSvgByRequest(trimmed)
+      : readSvgFromLocalFs(trimmed)
+    rawPromise
+      .then((content: string) => {
+        svgInflightMap.delete(trimmed)
+        if (useCache && content.length > 0) {
+          svgTextCache.set(trimmed, content)
+        }
+        resolve(content)
+      })
+      .catch((err: any | null) => {
+        svgInflightMap.delete(trimmed)
+        reject(err)
+      })
+  })
+
+  if (useCache) {
+    svgInflightMap.set(trimmed, loaderPromise)
+  }
+  return loaderPromise
+}

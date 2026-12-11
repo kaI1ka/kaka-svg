@@ -1,0 +1,25 @@
+export type {
+  KaSvgMode,
+  KaSvgColorMode,
+  KaSvgFlip,
+  KaSvgColorizeOptions,
+  KaSvgProcessResult,
+  KaSvgLoadDetail,
+  KaSvgErrorDetail
+} from './interface.uts'
+
+export {
+  formatUnit,
+  normalizeColorKey,
+  utf8ToBase64,
+  base64ToUtf8,
+  svgToDataUri,
+  decodeSvgDataUri,
+  normalizeSvg,
+  extractSvgColors,
+  extractUniqueSvgColors,
+  processSvg,
+  colorizeSvg,
+  loadSvgSource,
+  clearSvgCache
+} from './svg-core.uts'
